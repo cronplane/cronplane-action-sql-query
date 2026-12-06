@@ -14,7 +14,7 @@ from sql_query.errors import Rejected, SqlQueryError
 from sql_query.flow_files import one_file
 from sql_query.incremental import Mark, Plan, advanced, check_columns, last_mark, wrap
 from sql_query.query import Query, read_source
-from sql_query.reader import read
+from sql_query.reader import quiet_pool_log, read
 from sql_query.values import decimal_text, to_json
 
 STREAM = "records"
@@ -107,6 +107,7 @@ def run(action: Action) -> None:
 
 
 def main() -> None:
+    quiet_pool_log()
     try:
         run(Action.from_environment())
     except (ActionError, SqlQueryError) as e:

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import psycopg
+import pg8000.native
 import pytest
 
 from sql_query.incremental import Mark, Plan, last_mark, wrap
@@ -16,12 +16,15 @@ from tests.helpers import refused
 QUERY = "SELECT id, email, updated_at FROM customers"
 
 
-def add(db: psycopg.Connection[Any], *rows: tuple[int, str]) -> None:
+def add(db: pg8000.native.Connection, *rows: tuple[int, str]) -> None:
     for id_, updated_at in rows:
-        db.execute(
-            "INSERT INTO customers (id, email, updated_at) VALUES (%s, %s, %s) "
+        db.run(
+            "INSERT INTO customers (id, email, updated_at) "
+            "VALUES (:id, :email, CAST(:updated_at AS timestamptz)) "
             "ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at",
-            (id_, f"c{id_}@ex.fr", f"2026-11-{updated_at}+00"),
+            id=id_,
+            email=f"c{id_}@ex.fr",
+            updated_at=f"2026-11-{updated_at}+00",
         )
 
 
@@ -30,14 +33,14 @@ def ids(step: Step) -> list[int]:
 
 
 @pytest.fixture
-def incremental(step: Step, db: psycopg.Connection[Any]) -> Step:
+def incremental(step: Step, db: pg8000.native.Connection) -> Step:
     step.flow_file("query", "q.sql", QUERY)
     step.inputs.update(cursor="updated_at", key=["id"])
     return step
 
 
 def test_the_first_run_reads_every_row_in_the_order_of_the_cursor(
-    incremental: Step, db: psycopg.Connection[Any]
+    incremental: Step, db: pg8000.native.Connection
 ) -> None:
     add(db, (2, "19 10:00"), (1, "19 09:00"), (3, "19 10:00"))
 
@@ -59,7 +62,7 @@ def test_the_first_run_reads_every_row_in_the_order_of_the_cursor(
 
 
 def test_the_next_run_reads_only_what_follows_and_the_key_parts_equal_cursors(
-    incremental: Step, db: psycopg.Connection[Any]
+    incremental: Step, db: pg8000.native.Connection
 ) -> None:
     add(db, (1, "19 09:00"), (2, "19 10:00"), (3, "19 10:00"))
     assert incremental.run() == 0
@@ -73,7 +76,7 @@ def test_the_next_run_reads_only_what_follows_and_the_key_parts_equal_cursors(
 
 
 def test_a_run_with_nothing_new_keeps_the_mark(
-    incremental: Step, db: psycopg.Connection[Any]
+    incremental: Step, db: pg8000.native.Connection
 ) -> None:
     add(db, (1, "19 09:00"))
     assert incremental.run() == 0
@@ -85,7 +88,7 @@ def test_a_run_with_nothing_new_keeps_the_mark(
     assert incremental.state == first
 
 
-def test_start_limits_the_first_run(incremental: Step, db: psycopg.Connection[Any]) -> None:
+def test_start_limits_the_first_run(incremental: Step, db: pg8000.native.Connection) -> None:
     add(db, (1, "01 09:00"), (2, "19 09:00"))
     incremental.inputs["start"] = "2026-11-19"
 
@@ -101,7 +104,7 @@ def test_without_rows_nor_mark_no_state_is_written(incremental: Step) -> None:
 
 
 def test_a_row_written_late_is_lost_without_lookback(
-    incremental: Step, db: psycopg.Connection[Any]
+    incremental: Step, db: pg8000.native.Connection
 ) -> None:
     add(db, (3, "20 08:40"))
     assert incremental.run() == 0
@@ -113,7 +116,7 @@ def test_a_row_written_late_is_lost_without_lookback(
 
 
 def test_lookback_reads_again_under_the_cursor_without_moving_it_back(
-    incremental: Step, db: psycopg.Connection[Any]
+    incremental: Step, db: pg8000.native.Connection
 ) -> None:
     incremental.inputs["lookback"] = 1800
     add(db, (3, "20 08:40"))
@@ -129,7 +132,7 @@ def test_lookback_reads_again_under_the_cursor_without_moving_it_back(
 
 
 def test_lookback_moves_the_mark_on_when_newer_rows_come(
-    incremental: Step, db: psycopg.Connection[Any]
+    incremental: Step, db: pg8000.native.Connection
 ) -> None:
     incremental.inputs["lookback"] = 600
     add(db, (1, "20 08:00"))
@@ -144,7 +147,7 @@ def test_lookback_moves_the_mark_on_when_newer_rows_come(
 
 
 def test_a_row_without_cursor_is_rejected_at_each_run(
-    incremental: Step, db: psycopg.Connection[Any]
+    incremental: Step, db: pg8000.native.Connection
 ) -> None:
     incremental.flow_file(
         "query",
@@ -166,12 +169,12 @@ def test_a_row_without_cursor_is_rejected_at_each_run(
 
 
 def test_a_rejected_record_does_not_move_the_cursor(
-    incremental: Step, db: psycopg.Connection[Any]
+    incremental: Step, db: pg8000.native.Connection
 ) -> None:
     incremental.flow_file("types", "t.yaml", "columns:\n  email: {type: string, maxLength: 5}\n")
     incremental.inputs["max_rejected"] = 1
     add(db, (1, "19 09:00"), (2, "19 10:00"))
-    db.execute("UPDATE customers SET email = 'a@b' WHERE id = 1")
+    db.run("UPDATE customers SET email = 'a@b' WHERE id = 1")
 
     assert incremental.run() == 0
 
@@ -180,7 +183,7 @@ def test_a_rejected_record_does_not_move_the_cursor(
     assert incremental.state["streams"]["records"]["last_key"] == [1]
 
 
-def test_a_key_of_two_columns(step: Step, db: psycopg.Connection[Any]) -> None:
+def test_a_key_of_two_columns(step: Step, db: pg8000.native.Connection) -> None:
     step.flow_file("query", "q.sql", "SELECT id, email, updated_at FROM customers")
     step.inputs.update(cursor="updated_at", key=["email", "id"])
     add(db, (1, "19 09:00"), (2, "19 09:00"))
@@ -194,7 +197,7 @@ def test_a_key_of_two_columns(step: Step, db: psycopg.Connection[Any]) -> None:
     assert step.state["streams"]["records"]["last_key"] == ["c3@ex.fr", 3]
 
 
-def test_an_integer_cursor(step: Step, db: psycopg.Connection[Any]) -> None:
+def test_an_integer_cursor(step: Step, db: pg8000.native.Connection) -> None:
     step.flow_file("query", "q.sql", "SELECT id, email FROM customers")
     step.inputs.update(cursor="id", key=["email"])
     add(db, (1, "19 09:00"), (2, "19 09:00"))
@@ -209,7 +212,7 @@ def test_an_integer_cursor(step: Step, db: psycopg.Connection[Any]) -> None:
 
 
 def test_a_changed_key_asks_for_a_reset(
-    incremental: Step, db: psycopg.Connection[Any], capsys: pytest.CaptureFixture[str]
+    incremental: Step, db: pg8000.native.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
     add(db, (1, "19 09:00"))
     assert incremental.run() == 0
@@ -239,7 +242,7 @@ def test_a_changed_key_asks_for_a_reset(
 )
 def test_a_step_asked_wrong_says_why(
     step: Step,
-    db: psycopg.Connection[Any],
+    db: pg8000.native.Connection,
     capsys: pytest.CaptureFixture[str],
     inputs: dict[str, Any],
     message: str,

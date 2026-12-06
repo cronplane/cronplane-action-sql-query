@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import ssl
 
 import pytest
@@ -44,8 +45,10 @@ def test_an_unsafe_url_is_refused(url: str, message: str) -> None:
         Database.parse(url)
 
 
-def test_sslrootcert_system_is_allowed() -> None:
-    assert Database.parse("postgresql://u:p@h/x?sslrootcert=system").host == "h"
+def test_sslrootcert_system_is_allowed_and_kept_out_of_the_driver_url() -> None:
+    database = Database.parse("postgresql://u:p@h/x?sslrootcert=system&application_name=etl")
+    assert database.host == "h"
+    assert dict(database.url.query) == {"application_name": "etl"}
 
 
 def test_a_mysql_url_gives_its_host_and_default_port() -> None:
@@ -68,12 +71,47 @@ def test_mysql_verify_full_checks_the_certificate_against_the_host_name() -> Non
 
 
 def test_a_postgres_url_connects_to_the_checked_address() -> None:
-    database = Database.parse("postgresql://u:p@db.acme.internal/crm")
-    url, arguments = database.connect("10.0.0.5", 10)
-    assert (url.host, arguments) == (
-        "db.acme.internal",
-        {"hostaddr": "10.0.0.5", "connect_timeout": 10},
-    )
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        database = Database.parse(f"postgresql://u:p@db.acme.internal:{port}/crm?sslmode=require")
+        url, arguments = database.connect("127.0.0.1", 10)
+        sock = arguments["sock"]
+        assert isinstance(sock, socket.socket)
+        with sock:
+            assert sock.getpeername() == ("127.0.0.1", port)
+            assert sock.gettimeout() is None
+    assert url.host == "db.acme.internal"
+    assert "sslmode" not in url.query
+
+
+def tls_of(sslmode: str) -> ssl.SSLContext | bool | None:
+    return Database.parse(f"postgresql://u:p@h/x?sslmode={sslmode}").postgres_tls()
+
+
+@pytest.mark.parametrize("sslmode", ["disable", "allow"])
+def test_postgres_without_tls(sslmode: str) -> None:
+    assert tls_of(sslmode) is False
+
+
+def test_postgres_prefer_tries_tls_without_checking_it() -> None:
+    assert tls_of("prefer") is None
+    assert Database.parse("postgresql://u:p@h/x").postgres_tls() is None
+
+
+@pytest.mark.parametrize(
+    ("sslmode", "verify_mode", "check_hostname"),
+    [
+        ("require", ssl.CERT_NONE, False),
+        ("verify-ca", ssl.CERT_REQUIRED, False),
+        ("verify-full", ssl.CERT_REQUIRED, True),
+    ],
+)
+def test_postgres_tls_checks_what_sslmode_asks(
+    sslmode: str, verify_mode: ssl.VerifyMode, check_hostname: bool
+) -> None:
+    context = tls_of(sslmode)
+    assert isinstance(context, ssl.SSLContext)
+    assert (context.verify_mode, context.check_hostname) == (verify_mode, check_hostname)
 
 
 @pytest.mark.parametrize(

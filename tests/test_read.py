@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-import psycopg
+import pg8000.native
 import pytest
 
 from tests.conftest import Step
@@ -17,9 +15,9 @@ CLIENTS = (
 
 
 def test_the_rows_become_records_with_the_drivers_types(
-    step: Step, db: psycopg.Connection[Any]
+    step: Step, db: pg8000.native.Connection
 ) -> None:
-    db.execute(CLIENTS)
+    db.run(CLIENTS)
     step.flow_file("query", "sql/clients.sql", "SELECT * FROM customers ORDER BY id")
 
     assert step.run() == 0
@@ -43,7 +41,7 @@ def test_the_rows_become_records_with_the_drivers_types(
     ]  # fmt: skip
 
 
-def test_an_empty_result_still_has_its_schema(step: Step, db: psycopg.Connection[Any]) -> None:
+def test_an_empty_result_still_has_its_schema(step: Step, db: pg8000.native.Connection) -> None:
     step.flow_file("query", "q.sql", "SELECT id, email FROM customers")
 
     assert step.run() == 0
@@ -54,9 +52,9 @@ def test_an_empty_result_still_has_its_schema(step: Step, db: psycopg.Connection
 
 
 def test_params_are_bound_never_written_into_the_query(
-    step: Step, db: psycopg.Connection[Any]
+    step: Step, db: pg8000.native.Connection
 ) -> None:
-    db.execute(CLIENTS)
+    db.run(CLIENTS)
     step.flow_file("query", "q.sql", "SELECT id FROM customers WHERE email = :email")
     step.inputs["params"] = {"email": "x' OR '1'='1"}
 
@@ -65,8 +63,8 @@ def test_params_are_bound_never_written_into_the_query(
     assert step.records == []
 
 
-def test_a_param_selects_rows(step: Step, db: psycopg.Connection[Any]) -> None:
-    db.execute(CLIENTS)
+def test_a_param_selects_rows(step: Step, db: pg8000.native.Connection) -> None:
+    db.run(CLIENTS)
     step.flow_file("query", "q.sql", "SELECT id FROM customers WHERE email = :email")
     step.inputs["params"] = {"email": "bob@ex.fr"}
 
@@ -75,8 +73,21 @@ def test_a_param_selects_rows(step: Step, db: psycopg.Connection[Any]) -> None:
     assert step.records == [{"id": 2}]
 
 
-def test_the_types_file_corrects_some_columns(step: Step, db: psycopg.Connection[Any]) -> None:
-    db.execute(CLIENTS)
+def test_a_modulo_and_a_percent_sign_go_with_params(
+    step: Step, db: pg8000.native.Connection
+) -> None:
+    db.run(CLIENTS)
+    query = "SELECT id, id % 2 AS odd FROM customers WHERE email LIKE '%ex.fr' AND id > :above"
+    step.flow_file("query", "q.sql", query)
+    step.inputs["params"] = {"above": "1"}
+
+    assert step.run() == 0
+
+    assert step.records == [{"id": 2, "odd": 0}]
+
+
+def test_the_types_file_corrects_some_columns(step: Step, db: pg8000.native.Connection) -> None:
+    db.run(CLIENTS)
     step.flow_file("query", "q.sql", "SELECT id, siret FROM customers ORDER BY id")
     step.flow_file("types", "clients.yaml", "columns:\n  siret: {type: string, minLength: 14}\n")
     step.inputs["max_rejected"] = 1
@@ -90,7 +101,7 @@ def test_the_types_file_corrects_some_columns(step: Step, db: psycopg.Connection
 
 
 def test_a_decimal_column_typed_string_keeps_every_digit(
-    step: Step, db: psycopg.Connection[Any]
+    step: Step, db: pg8000.native.Connection
 ) -> None:
     step.flow_file("query", "q.sql", "SELECT 12345678901234567.89::numeric AS total, 1.5 AS rate")
     step.flow_file("types", "t.yaml", "columns:\n  total: {type: string}\n")
@@ -101,9 +112,9 @@ def test_a_decimal_column_typed_string_keeps_every_digit(
 
 
 def test_more_rejected_rows_than_allowed_fail_the_step(
-    step: Step, db: psycopg.Connection[Any], capsys: pytest.CaptureFixture[str]
+    step: Step, db: pg8000.native.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    db.execute(CLIENTS)
+    db.run(CLIENTS)
     step.flow_file("query", "q.sql", "SELECT id, siret FROM customers")
     step.flow_file("types", "t.json", '{"columns": {"siret": {"type": "string"}}}')
 
@@ -112,7 +123,9 @@ def test_more_rejected_rows_than_allowed_fail_the_step(
     assert "1 records rejected, 0 allowed" in capsys.readouterr().err
 
 
-def test_a_value_without_json_form_rejects_its_row(step: Step, db: psycopg.Connection[Any]) -> None:
+def test_a_value_without_json_form_rejects_its_row(
+    step: Step, db: pg8000.native.Connection
+) -> None:
     step.flow_file("query", "q.sql", "SELECT 1 AS id, 'NaN'::numeric AS n")
     step.inputs["max_rejected"] = 1
 
@@ -124,7 +137,7 @@ def test_a_value_without_json_form_rejects_its_row(step: Step, db: psycopg.Conne
 
 
 def test_a_type_out_of_the_table_is_a_clear_error(
-    step: Step, db: psycopg.Connection[Any], capsys: pytest.CaptureFixture[str]
+    step: Step, db: pg8000.native.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
     step.flow_file("query", "q.sql", "SELECT '1 day'::interval AS wait")
 
@@ -134,7 +147,7 @@ def test_a_type_out_of_the_table_is_a_clear_error(
 
 
 def test_the_types_file_gives_a_type_out_of_the_table(
-    step: Step, db: psycopg.Connection[Any]
+    step: Step, db: pg8000.native.Connection
 ) -> None:
     step.flow_file("query", "q.sql", "SELECT 'a'::name AS label")
     step.flow_file("types", "t.yaml", "columns:\n  label: {type: string}\n")
@@ -146,7 +159,7 @@ def test_the_types_file_gives_a_type_out_of_the_table(
 
 
 def test_only_a_query_that_reads_runs(
-    step: Step, db: psycopg.Connection[Any], capsys: pytest.CaptureFixture[str]
+    step: Step, db: pg8000.native.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
     step.flow_file("query", "q.sql", "DELETE FROM customers RETURNING id")
 
@@ -156,10 +169,10 @@ def test_only_a_query_that_reads_runs(
 
 
 def test_the_transaction_is_read_only(
-    step: Step, db: psycopg.Connection[Any], capsys: pytest.CaptureFixture[str]
+    step: Step, db: pg8000.native.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    db.execute("DROP SEQUENCE IF EXISTS numbers")
-    db.execute("CREATE SEQUENCE numbers")
+    db.run("DROP SEQUENCE IF EXISTS numbers")
+    db.run("CREATE SEQUENCE numbers")
     step.flow_file("query", "q.sql", "SELECT nextval('numbers') AS n")
 
     assert step.run() == 1
@@ -168,7 +181,7 @@ def test_the_transaction_is_read_only(
 
 
 def test_a_statement_over_the_timeout_is_stopped(
-    step: Step, db: psycopg.Connection[Any], capsys: pytest.CaptureFixture[str]
+    step: Step, db: pg8000.native.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
     step.flow_file("query", "q.sql", "SELECT pg_sleep(3) AS slept")
     step.inputs["timeout"] = 1
@@ -198,7 +211,7 @@ def test_a_host_out_of_the_list_is_refused(step: Step, capsys: pytest.CaptureFix
     assert "127.0.0.1:55432 is not one of the hosts this step may reach" in capsys.readouterr().err
 
 
-def test_the_password_is_masked(step: Step, db: psycopg.Connection[Any]) -> None:
+def test_the_password_is_masked(step: Step, db: pg8000.native.Connection) -> None:
     step.flow_file("query", "q.sql", "SELECT 1 AS one")
 
     assert step.run() == 0
@@ -207,7 +220,7 @@ def test_the_password_is_masked(step: Step, db: psycopg.Connection[Any]) -> None
 
 
 def test_a_query_the_database_refuses_says_why(
-    step: Step, db: psycopg.Connection[Any], capsys: pytest.CaptureFixture[str]
+    step: Step, db: pg8000.native.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
     step.flow_file("query", "q.sql", "SELECT nope FROM customers")
 
@@ -216,11 +229,22 @@ def test_a_query_the_database_refuses_says_why(
     assert 'the database refused the query: column "nope" does not exist' in capsys.readouterr().err
 
 
-def test_a_type_the_driver_does_not_know_is_named_by_the_database(
-    step: Step, db: psycopg.Connection[Any], capsys: pytest.CaptureFixture[str]
+def test_a_refused_query_leaves_no_traceback_in_the_logs(
+    step: Step, db: pg8000.native.Connection, caplog: pytest.LogCaptureFixture
 ) -> None:
-    db.execute("DROP TYPE IF EXISTS mood")
-    db.execute("CREATE TYPE mood AS ENUM ('calm', 'angry')")
+    step.flow_file("query", "q.sql", "SELECT nope FROM customers WHERE id > :above")
+    step.inputs["params"] = {"above": "0"}
+
+    assert step.run() == 1
+
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("sqlalchemy")] == []
+
+
+def test_a_type_the_driver_does_not_know_is_named_by_the_database(
+    step: Step, db: pg8000.native.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db.run("DROP TYPE IF EXISTS mood")
+    db.run("CREATE TYPE mood AS ENUM ('calm', 'angry')")
     step.flow_file("query", "q.sql", "SELECT 'calm'::mood AS mood")
 
     assert step.run() == 1

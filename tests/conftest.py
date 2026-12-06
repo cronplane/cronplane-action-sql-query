@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import psycopg
+import pg8000.native
 import pytest
+from sqlalchemy.engine import make_url
 
 from main import main
 
@@ -122,12 +123,19 @@ def step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Step:
 
 
 @pytest.fixture
-def db() -> Iterator[psycopg.Connection[Any]]:
+def db() -> Iterator[pg8000.native.Connection]:
     """A connection to the test database, with the table `customers` of the examples."""
-    with psycopg.connect(POSTGRES, autocommit=True) as conn:
-        conn.execute("DROP TABLE IF EXISTS customers")
-        conn.execute(
+    url = make_url(POSTGRES)
+    conn = pg8000.native.Connection(
+        url.username or "", host=url.host or "", port=url.port or 5432,
+        database=url.database, password=url.password,
+    )  # fmt: skip
+    try:
+        conn.run("DROP TABLE IF EXISTS customers")
+        conn.run(
             "CREATE TABLE customers (id int8 PRIMARY KEY, email varchar(255) NOT NULL, "
             "siret text, updated_at timestamptz NOT NULL, total numeric(12,2), prefs jsonb)"
         )
         yield conn
+    finally:
+        conn.close()

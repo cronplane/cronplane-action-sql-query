@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Final
 
-import psycopg
-from sqlalchemy import Connection, CursorResult, create_engine
+import pg8000
+from sqlalchemy import Connection, CursorResult, create_engine, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
@@ -19,6 +20,19 @@ from .errors import SqlQueryError
 from .query import Query
 
 CONNECT_TIMEOUT: Final = 10
+# The types of the columns of a result, by OID; an array names the type of
+# its elements; a type out of pg_catalog is unknown to the type table.
+POSTGRES_TYPES: Final = """
+SELECT t.oid, t.typcategory = 'A' AND t.typelem <> 0 AS array,
+       CASE WHEN t.typcategory = 'A' AND t.typelem <> 0 THEN e.typname ELSE t.typname END AS name,
+       CASE WHEN t.typcategory = 'A' AND t.typelem <> 0 THEN e.typnamespace ELSE t.typnamespace END
+         = 'pg_catalog'::regnamespace AS builtin
+FROM pg_type t LEFT JOIN pg_type e ON e.oid = t.typelem
+WHERE t.oid = ANY(CAST(:oids AS oid[]))
+"""
+# varchar(n) and char(n) keep n + 4 in their type modifier.
+LENGTH_TYPES: Final = frozenset({"varchar", "bpchar"})
+LENGTH_HEADER: Final = 4
 # MySQL's field types (pymysql.constants.FIELD_TYPE) by the name the type table uses.
 MYSQL_TYPES: Final = {
     1: "tinyint", 2: "smallint", 3: "int", 8: "bigint", 9: "mediumint", 13: "year",
@@ -49,22 +63,41 @@ MYSQL_SET_FLAG: Final = 2048
 Row = Sequence[Any]
 
 
+class _NamedConnection(pg8000.Connection):
+    """A pg8000 connection whose cursors read `:name` themselves: a `%` of
+    the query is then never read as a parameter."""
+
+    def cursor(self) -> pg8000.Cursor:
+        return pg8000.Cursor(self, paramstyle="named")
+
+
 @dataclass(frozen=True)
 class Result:
     columns: list[DriverColumn]
     rows: Iterator[Row]
 
 
-def _postgres_column(
-    description: psycopg.Column, connection: psycopg.Connection[Any]
-) -> DriverColumn:
-    oid: int = description.type_code
-    info = connection.adapters.types.get(oid)
-    if info is None:
-        shown = connection.execute("SELECT format_type(%s, NULL)", [oid]).fetchone()
-        return DriverColumn(description.name, None, shown=shown[0] if shown else None)
-    array = info.array_oid == oid and info.oid != oid
-    return DriverColumn(description.name, info.name, array=array, length=description.display_size)
+def _postgres_columns(
+    connection: Connection, fields: Sequence[dict[str, Any]]
+) -> list[DriverColumn]:
+    oids = sorted({int(f["type_oid"]) for f in fields})
+    rows = connection.execute(text(POSTGRES_TYPES), {"oids": oids}).all()
+    known = {int(r.oid): (bool(r.array), str(r.name)) for r in rows if r.builtin}
+    columns: list[DriverColumn] = []
+    for field in fields:
+        oid, modifier = int(field["type_oid"]), int(field["type_modifier"])
+        found = known.get(oid)
+        if found is None:
+            shown = connection.execute(
+                text("SELECT format_type(CAST(:oid AS oid), NULL)"), {"oid": oid}
+            ).scalar_one()
+            columns.append(DriverColumn(str(field["name"]), None, shown=str(shown)))
+            continue
+        array, name = found
+        sized = name in LENGTH_TYPES and modifier >= LENGTH_HEADER and not array
+        length = modifier - LENGTH_HEADER if sized else None
+        columns.append(DriverColumn(str(field["name"]), name, array=array, length=length))
+    return columns
 
 
 def mysql_type(type_code: int, charset: int, flags: int, length: int) -> str | None:
@@ -112,6 +145,10 @@ def _mysql_rows(columns: list[DriverColumn], rows: Iterator[Row]) -> Iterator[Ro
 
 def _failure(error: SQLAlchemyError) -> SqlQueryError:
     original = error.orig if isinstance(error, DBAPIError) else None
+    fields = original.args[0] if original is not None and original.args else None
+    if isinstance(fields, dict) and "M" in fields:
+        # pg8000 gives the fields of the server's error: M is its message.
+        return SqlQueryError(f"the database refused the query: {fields['M']}")
     message = str(original or error).strip().splitlines()
     return SqlQueryError(f"the database refused the query: {' '.join(message[:3])}")
 
@@ -132,10 +169,21 @@ def _start(connection: Connection, kind: Kind, timeout: int) -> None:
 def _columns(result: CursorResult[Any], connection: Connection, kind: Kind) -> list[DriverColumn]:
     if kind is Kind.MYSQL:
         return _mysql_columns(result.cursor)
-    raw = connection.connection.dbapi_connection
-    if not isinstance(raw, psycopg.Connection) or result.cursor is None:
+    # The type modifier of a column is only in pg8000's own description.
+    cursor = getattr(result.cursor, "cursor", None)
+    fields: list[dict[str, Any]] | None = getattr(
+        getattr(cursor, "_context", None), "columns", None
+    )
+    if not fields:
         raise SqlQueryError("the query gives no rows (is it a SELECT?)")
-    return [_postgres_column(d, raw) for d in result.cursor.description or ()]
+    return _postgres_columns(connection, fields)
+
+
+def quiet_pool_log() -> None:
+    """After a refused query, pg8000 cannot close the server cursor of the
+    aborted transaction, and the pool logs it with a traceback; the step
+    already says why the query failed."""
+    logging.getLogger("sqlalchemy.pool.impl.NullPool").disabled = True
 
 
 @contextmanager
@@ -146,7 +194,19 @@ def read(
     address of the database's host, in a read-only transaction where each
     statement takes `timeout` seconds at most."""
     url, arguments = database.connect(address, CONNECT_TIMEOUT)
-    engine = create_engine(url, poolclass=NullPool, connect_args=arguments)
+    if database.kind is Kind.POSTGRES:
+        # pg8000.connect takes no socket: its Connection class does.
+        options: dict[str, Any] = {
+            "user": url.username, "password": url.password, "database": url.database,
+            "host": database.host, "port": database.port,
+            "application_name": url.query.get("application_name"), **arguments,
+        }  # fmt: skip
+        engine = create_engine(
+            url, poolclass=NullPool, paramstyle="named",
+            creator=lambda: _NamedConnection(**options),
+        )  # fmt: skip
+    else:
+        engine = create_engine(url, poolclass=NullPool, connect_args=arguments)
     try:
         with engine.connect() as opened:
             connection = opened

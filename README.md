@@ -38,7 +38,7 @@ GROUP BY c.id
 | `batch_size` | integer, 10000 | Rows fetched at a time. |
 | `max_rejected` | integer, 0 | Rows the step may reject before it fails. |
 
-`params` and `start` are untrusted: a value can come from whoever starts a run. The action only binds them as parameters of the query; it never writes them into the query. The query and `params` must name the same parameters, else the step fails and lists both. A colon in a literal of the query is written `\:` (`'{"a"\:1}'`); a parameter is cast with `CAST(:country AS text)`, not `:country::text`. A name that starts with `cronplane_` is the action's.
+`params` and `start` are untrusted: a value can come from whoever starts a run. The action only binds them as parameters of the query; it never writes them into the query. The query and `params` must name the same parameters, else the step fails and lists both. A colon in a literal of the query is written `\:` (`'{"a"\:1}'`); on PostgreSQL, out of a literal, `\:name` is still read as a parameter (write an array slice `arr[lo:hi]` with spaces: `arr[lo : hi]`); a parameter is cast with `CAST(:country AS text)`, not `:country::text`. A name that starts with `cronplane_` is the action's.
 
 ## Reading from where the last run stopped
 

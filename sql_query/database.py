@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import ssl
 from dataclasses import dataclass
 from enum import StrEnum
@@ -21,8 +22,8 @@ class Kind(StrEnum):
 # Each scheme of a standard URL: its database, its default port and the
 # SQLAlchemy driver the action uses for it (an inner choice, never in the URL).
 SCHEMES: Final = {
-    "postgresql": (Kind.POSTGRES, 5432, "postgresql+psycopg"),
-    "postgres": (Kind.POSTGRES, 5432, "postgresql+psycopg"),
+    "postgresql": (Kind.POSTGRES, 5432, "postgresql+pg8000"),
+    "postgres": (Kind.POSTGRES, 5432, "postgresql+pg8000"),
     "mysql": (Kind.MYSQL, 3306, "mysql+pymysql"),
 }
 # Each option is safe to take from a secret: none reads a local file nor runs code.
@@ -49,6 +50,8 @@ class Database:
     host: str
     port: int
     tls: bool = False
+    #: PostgreSQL: the `sslmode` of the URL, as libpq reads it.
+    sslmode: str = "prefer"
 
     @classmethod
     def parse(cls, text: str) -> Database:
@@ -86,7 +89,26 @@ class Database:
         if kind is Kind.MYSQL:
             tls = url.query.get("sslmode") == "verify-full"
             return cls(url.difference_update_query(["sslmode"]), kind, host, url.port or port, tls)
-        return cls(url, kind, host, url.port or port)
+        sslmode = str(url.query.get("sslmode", "prefer"))
+        # pg8000 takes TLS as a context, not as URL options.
+        bare = url.difference_update_query(["sslmode", "sslrootcert"])
+        return cls(bare, kind, host, url.port or port, sslmode=sslmode)
+
+    def postgres_tls(self) -> ssl.SSLContext | bool | None:
+        """The TLS of a PostgreSQL connection, as pg8000 takes it: `False`
+        never uses TLS, `None` tries it without checking the server, a context
+        requires it and checks what `sslmode` asks."""
+        if self.sslmode in ("disable", "allow"):
+            return False
+        if self.sslmode == "prefer":
+            return None
+        context = ssl.create_default_context()
+        if self.sslmode == "require":
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        elif self.sslmode == "verify-ca":
+            context.check_hostname = False
+        return context
 
     @property
     def allow_line(self) -> str:
@@ -98,7 +120,10 @@ class Database:
         """The URL and the driver's arguments to reach `address`, the checked
         address of the host, without a second resolution of its name."""
         if self.kind is Kind.POSTGRES:
-            return self.url, {"hostaddr": address, "connect_timeout": timeout}
+            # The socket goes to the checked address; the URL keeps the name for TLS.
+            sock = socket.create_connection((address, self.port), timeout)
+            sock.settimeout(None)
+            return self.url, {"sock": sock, "ssl_context": self.postgres_tls()}
         if self.tls:
             # The name is kept for the certificate: another address fails its check.
             return self.url, {"ssl": ssl.create_default_context(), "connect_timeout": timeout}
