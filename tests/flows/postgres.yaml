@@ -6,7 +6,7 @@ test:
   example: true
   services: [postgres]
   secrets:
-    postgres_url: postgresql+psycopg://fixture:fixture@127.0.0.1:55432/fixture
+    postgres_url: postgresql://fixture:fixture@127.0.0.1:55432/fixture
 steps:
   - id: read
     uses: /

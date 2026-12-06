@@ -18,9 +18,7 @@ import pytest
 
 from main import main
 
-POSTGRES = os.environ.get(
-    "POSTGRES_URL", "postgresql+psycopg://fixture:fixture@127.0.0.1:55432/fixture"
-)
+POSTGRES = os.environ.get("POSTGRES_URL", "postgresql://fixture:fixture@127.0.0.1:55432/fixture")
 
 #: The fixtures that talk to a service: a test that takes one is an integration test.
 SERVICES = frozenset({"step", "db", "server"})
@@ -126,7 +124,7 @@ def step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Step:
 @pytest.fixture
 def db() -> Iterator[psycopg.Connection[Any]]:
     """A connection to the test database, with the table `customers` of the examples."""
-    with psycopg.connect(POSTGRES.replace("+psycopg", ""), autocommit=True) as conn:
+    with psycopg.connect(POSTGRES, autocommit=True) as conn:
         conn.execute("DROP TABLE IF EXISTS customers")
         conn.execute(
             "CREATE TABLE customers (id int8 PRIMARY KEY, email varchar(255) NOT NULL, "

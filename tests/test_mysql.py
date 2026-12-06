@@ -45,7 +45,7 @@ def server(request: pytest.FixtureRequest) -> Iterator[tuple[str, pymysql.Connec
 @pytest.fixture
 def my_step(step: Step, server: tuple[str, pymysql.Connection[Any]]) -> Step:
     port = SERVERS[server[0]]
-    step.url = f"mysql+pymysql://fixture:fixture@127.0.0.1:{port}/fixture?charset=utf8mb4"
+    step.url = f"mysql://fixture:fixture@127.0.0.1:{port}/fixture?charset=utf8mb4"
     step.allow = f"127.0.0.1:{port}"
     return step
 

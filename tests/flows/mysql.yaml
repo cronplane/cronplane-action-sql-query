@@ -5,7 +5,7 @@ test:
   level: integration
   services: [mysql]
   secrets:
-    mysql_url: mysql+pymysql://fixture:fixture@127.0.0.1:53306/fixture?charset=utf8mb4
+    mysql_url: mysql://fixture:fixture@127.0.0.1:53306/fixture?charset=utf8mb4
 steps:
   - id: read
     uses: /

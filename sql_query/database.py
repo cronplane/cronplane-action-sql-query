@@ -18,7 +18,13 @@ class Kind(StrEnum):
     MYSQL = "MySQL"
 
 
-DRIVERS: Final = {"postgresql+psycopg": (Kind.POSTGRES, 5432), "mysql+pymysql": (Kind.MYSQL, 3306)}
+# Each scheme of a standard URL: its database, its default port and the
+# SQLAlchemy driver the action uses for it (an inner choice, never in the URL).
+SCHEMES: Final = {
+    "postgresql": (Kind.POSTGRES, 5432, "postgresql+psycopg"),
+    "postgres": (Kind.POSTGRES, 5432, "postgresql+psycopg"),
+    "mysql": (Kind.MYSQL, 3306, "mysql+pymysql"),
+}
 # Each option is safe to take from a secret: none reads a local file nor runs code.
 OPTIONS: Final[dict[Kind, dict[str, frozenset[str] | None]]] = {
     Kind.POSTGRES: {
@@ -50,13 +56,19 @@ class Database:
             url = make_url(text.strip())
         except ArgumentError as e:
             raise SqlQueryError(f"DATABASE_URL: not a database URL: {e}") from None
-        driver = DRIVERS.get(url.drivername)
-        if driver is None:
+        name, plus, _driver = url.drivername.partition("+")
+        if plus and name in SCHEMES:
             raise SqlQueryError(
-                f"DATABASE_URL: the driver {url.drivername} is not one of "
-                f"{', '.join(sorted(DRIVERS))}"
+                f"DATABASE_URL: the action chooses the driver; write it without a driver: {name}://…"
             )
-        kind, port = driver
+        scheme = SCHEMES.get(url.drivername)
+        if scheme is None:
+            raise SqlQueryError(
+                f"DATABASE_URL: the database {url.drivername} is not one of "
+                f"{', '.join(sorted(SCHEMES))}"
+            )
+        kind, port, driver = scheme
+        url = url.set(drivername=driver)
         host = url.host or ""
         if not host or host.startswith("/") or "," in host:
             raise SqlQueryError("DATABASE_URL: one host name or address is expected")

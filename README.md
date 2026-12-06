@@ -63,7 +63,7 @@ ORDER BY q.updated_at, q.id
 
 | Secret | Use |
 |---|---|
-| `DATABASE_URL` | PostgreSQL: `postgresql+psycopg://user:password@host:port/database`, options `sslmode`, `sslrootcert=system`, `application_name`. MySQL and MariaDB: `mysql+pymysql://user:password@host:port/database?charset=utf8mb4`, options `charset=utf8mb4` and `sslmode=verify-full` (TLS, the certificate checked against the system's authorities and the host name). Any other option is refused. The password is masked. Use an account that can only read. |
+| `DATABASE_URL` | PostgreSQL: `postgresql://user:password@host:port/database` (or `postgres://`), options `sslmode`, `sslrootcert=system`, `application_name`. MySQL and MariaDB: `mysql://user:password@host:port/database?charset=utf8mb4`, options `charset=utf8mb4` and `sslmode=verify-full` (TLS, the certificate checked against the system's authorities and the host name). The action chooses the driver: a URL that names one (`postgresql+psycopg://`) is refused. Any other option is refused. The password is masked. Use an account that can only read. |
 
 ## Flow files
 
