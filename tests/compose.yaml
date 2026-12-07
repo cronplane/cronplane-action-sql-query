@@ -2,7 +2,7 @@
 # Checked by Cronplane: images with a tag and a digest, ports on 127.0.0.1 only.
 services:
   postgres:
-    image: docker.io/library/postgres:17@sha256:846a7ddaa67a4b354ae1d21087b683901aa6113a4ed626d3787cfbf6c85e3e07
+    image: docker.io/library/postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     environment: {POSTGRES_USER: fixture, POSTGRES_PASSWORD: fixture, POSTGRES_DB: fixture}
     ports: ["127.0.0.1:55432:5432"]
     healthcheck: {test: ["CMD", "pg_isready", "-U", "fixture"], interval: 2s, retries: 30}
