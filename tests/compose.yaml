@@ -14,7 +14,7 @@ services:
     healthcheck: {test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pfixture"], interval: 2s, retries: 60}
 
   mariadb:
-    image: docker.io/library/mariadb:11.4@sha256:5e73baf8179b29f115101bb102763a47a017361f3e9792daccba6646c3ab1532
+    image: docker.io/library/mariadb:13.1@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
     environment: {MARIADB_ROOT_PASSWORD: fixture, MARIADB_USER: fixture, MARIADB_PASSWORD: fixture, MARIADB_DATABASE: fixture}
     ports: ["127.0.0.1:53307:3306"]
     healthcheck: {test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"], interval: 2s, retries: 60}
