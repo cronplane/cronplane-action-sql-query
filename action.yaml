@@ -36,3 +36,15 @@ python: ["3.11", "3.12", "3.13", "3.14"]
 lock: uv.lock
 file: main.py
 requires: {cronplane: ">=0.1"}
+translations:
+  fr:
+    description: Lit le résultat d'une requête SQL dans un stream d'enregistrements, depuis PostgreSQL, MySQL ou MariaDB
+    inputs:
+      params: {description: "Les valeurs des paramètres de la requête (:name), liées, jamais écrites dans la requête"}
+      cursor: {description: "Une colonne du résultat qui croît : la lecture reprend là où la dernière exécution réussie s'est arrêtée"}
+      key: {description: "Les colonnes qui identifient une ligne ; avec cursor, elles distinguent les lignes d'un même curseur"}
+      start: {description: "Avec cursor, à la première exécution : les lignes à partir de ce curseur (2026-01-01)"}
+      lookback: {description: "Secondes relues sous le curseur, pour les lignes écrites en retard"}
+      timeout: {description: Secondes accordées à chaque instruction}
+      batch_size: {description: Lignes récupérées à la fois}
+      max_rejected: {description: Lignes que l'étape peut rejeter avant d'échouer}
